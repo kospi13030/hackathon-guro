@@ -36,8 +36,7 @@ prisma/
 prisma.config.ts       # Prisma 설정 (DB URL, 시드 명령)
 src/
   app/
-    page.tsx           # DB 조회 예시 페이지 (Server Component)
-    api/users/route.ts # REST API 예시 (GET, POST)
+    page.tsx           # 메인 페이지 (정적)
   lib/prisma.ts        # PrismaClient 싱글톤
   generated/prisma/    # 자동 생성된 Prisma Client (git 제외)
 ```
@@ -46,5 +45,6 @@ src/
 
 - **Prisma Client 사용**: `import { prisma } from "@/lib/prisma"`
 - **Cache Components 활성화됨** (`next.config.ts`): 페이지에서 `export const dynamic = ...`를 쓸 수 없습니다.
-  요청마다 DB를 조회하려면 해당 컴포넌트에서 `await connection()` (from `next/server`)을 호출하고 `<Suspense>`로 감싸세요. `src/app/page.tsx` 참고.
+  요청마다 DB를 조회하려면 해당 컴포넌트에서 `await connection()` (from `next/server`)을 호출하고 `<Suspense>`로 감싸세요.
 - **Postgres로 바꾸려면**: `schema.prisma`의 `provider`를 `postgresql`로 바꾸고, `@prisma/adapter-pg`를 설치해 `src/lib/prisma.ts`의 어댑터를 교체한 뒤 기존 `prisma/migrations`를 지우고 다시 마이그레이션하세요.
+- **배포(Vercel)**: 현재 앱 코드는 DB를 사용하지 않습니다. SQLite 파일은 Vercel에 배포되지 않으므로, DB 기능을 붙일 때는 호스팅 DB(Postgres 등)로 전환하고 Vercel 환경변수에 `DATABASE_URL`을 설정하세요.
