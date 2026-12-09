@@ -1,6 +1,18 @@
-# Hackathon Guro
+# 오리온이엔씨 고객 지도 · 경영진단
 
-Next.js 16 (App Router) · TypeScript · Tailwind CSS v4 · Prisma 7 (SQLite) 기반 해커톤 스타터.
+Next.js 16 (App Router) · TypeScript · Tailwind CSS v4. 기능 명세는 [spec.md](spec.md), 디자인 기준은 [design.md](design.md).
+
+- `/` — 고객 지도(거래 고객 · 공략대상). 기업 카드를 누르면 경영진단으로 이동
+- `/company/[법인코드]` — 기업 경영진단(5그룹 · 네 항목 판정 · 지표 · 5년 재무 · 현금흐름 · 리스크 신호)
+
+## 데이터 갱신
+
+```bash
+# data1004/ 에 새 엑셀(오리온고객_경영진단_*.xlsx · 오리온이엔씨_거래기업_*.xlsx)을 넣고
+npm run data:convert        # → src/data/clients.json (날짜가 가장 늦은 파일을 읽음)
+```
+
+앱은 DB 없이 `src/data/clients.json`만 읽고, 모든 기업 페이지를 빌드할 때 정적으로 만든다. 진단 5그룹은 판정값으로 다시 계산한다(엑셀 '거래기업_5그룹'과 같은 결과).
 
 ## 시작하기
 
@@ -19,6 +31,7 @@ npm run dev                 # http://localhost:3000
 | `npm run dev` | 개발 서버 |
 | `npm run build` / `start` | 프로덕션 빌드 / 실행 |
 | `npm run lint` | ESLint |
+| `npm run data:convert` | 엑셀 → `src/data/clients.json` |
 | `npm run db:migrate` | 스키마 변경 → 마이그레이션 생성/적용 (`prisma migrate dev`) |
 | `npm run db:push` | 마이그레이션 없이 스키마를 DB에 바로 반영 (빠른 프로토타이핑용) |
 | `npm run db:generate` | Prisma Client 재생성 |
@@ -29,16 +42,17 @@ npm run dev                 # http://localhost:3000
 ## 구조
 
 ```
-prisma/
-  schema.prisma        # 데이터 모델 (User, Post 예시)
-  migrations/          # 마이그레이션 이력
-  seed.ts              # 시드 스크립트
-prisma.config.ts       # Prisma 설정 (DB URL, 시드 명령)
+data1004/                      # 원본 엑셀
+scripts/convert-data.mjs       # 엑셀 → JSON (추가 패키지 없음)
 src/
-  app/
-    page.tsx           # 메인 페이지 (정적)
-  lib/prisma.ts        # PrismaClient 싱글톤
-  generated/prisma/    # 자동 생성된 Prisma Client (git 제외)
+  data/clients.json            # 앱이 읽는 데이터 (커밋 대상)
+  lib/clients.ts               # 타입 · 5그룹 계산 · 조회
+  lib/format.ts                # 억원 · 조원 · % 표기
+  components/customer-map.tsx  # 고객 지도(휠 · 터치 넘기기, 연결선, 툴팁)
+  components/bar-chart.tsx     # SVG 막대 · 선 그래프
+  app/page.tsx                 # /
+  app/company/[corpCode]/      # /company/[법인코드]
+prisma/ · prisma.config.ts     # (지금은 사용하지 않음)
 ```
 
 ## 참고

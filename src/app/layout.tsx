@@ -13,8 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Hackathon Guro",
-  description: "Next.js + TypeScript + Tailwind CSS + Prisma starter",
+  title: "오리온이엔씨 고객 지도",
+  description: "오리온이엔씨 거래 고객 · 공략대상 기업 지도와 기업별 경영진단",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
