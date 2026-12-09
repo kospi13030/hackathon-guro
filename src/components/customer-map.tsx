@@ -120,9 +120,12 @@ interface CardProps {
   barRatio: number;
   onHover: (h: Hover) => void;
   onFocus: () => void;
+  /** 물레방아 안: 바깥 여백 없음 · 숨은 칸은 초점 제외 */
+  inWheel?: boolean;
+  hidden?: boolean;
 }
 
-function CompanyCard({ company: c, index, side, barRatio, onHover, onFocus }: CardProps) {
+function CompanyCard({ company: c, index, side, barRatio, onHover, onFocus, inWheel, hidden }: CardProps) {
   const color = SEGMENTS[c.segment].color;
   const traded = side === "traded";
   return (
@@ -132,18 +135,20 @@ function CompanyCard({ company: c, index, side, barRatio, onHover, onFocus }: Ca
       onMouseMove={(e) => onHover({ company: c, side, x: e.clientX, y: e.clientY })}
       onMouseLeave={() => onHover(null)}
       onFocus={onFocus}
+      tabIndex={hidden ? -1 : undefined}
+      aria-hidden={hidden || undefined}
       className="group relative flex shrink-0 flex-col justify-between overflow-hidden rounded-2xl border border-line bg-surface px-3.5 py-2.5 transition-colors duration-200 animate-rise hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
       style={{
         height: CARD_H,
-        marginBottom: GAP,
-        animationDelay: `${Math.min(index, VISIBLE) * 70}ms`,
+        marginBottom: inWheel ? 0 : GAP,
+        animationDelay: `${(inWheel ? 0 : Math.min(index, VISIBLE)) * 70}ms`,
         [traded ? "borderLeft" : "borderRight"]: `3px solid ${color}`,
       }}
     >
       <div className={`flex items-center gap-2 ${traded ? "" : "flex-row-reverse"}`}>
         {traded ? (
           <span className="num w-5 text-center text-xs text-muted">{index + 1}</span>
-        ) : (
+        ) : inWheel ? null : (
           <span className="shrink-0 whitespace-nowrap rounded-md bg-surface-2 px-1.5 py-0.5 text-[10px] text-muted">공략대상</span>
         )}
         <SegmentBadge id={c.segment} />
@@ -273,65 +278,254 @@ function Panel({ side, title, subtitle, companies, pager, onHover }: PanelProps)
   );
 }
 
-// ---------- 가운데 노드 · 연결선 ----------
+// ---------- 물레방아(넓은 화면) ----------
+// 가운데 오리온이엔씨가 바퀴 축, 양쪽 카드는 한 바퀴의 테두리(왼쪽 반원 = 거래 고객, 오른쪽 반원 = 공략대상).
+// 휠 · 터치로 돌리면 카드가 원호를 따라 돌고, 끝에 닿으면 처음으로 이어진다. 가만히 두면 시계 방향으로 천천히 돈다.
 
-function Connections({
+const WHEEL_H = 800;
+const WHEEL_CARD_W = 330;
+const WHEEL_SPACING = CARD_H + 18; // 가운데에서 이웃 카드와의 세로 간격
+const SHOWN = 3; // 가운데 기준 위아래로 보이는 칸 수(±3 → 7장)
+const AUTO_MS = 3800;
+
+/** i번째 카드가 바퀴 가운데(pos)에서 몇 칸 떨어졌는지 — 원형으로 이어 [-n/2, n/2) */
+function offsetOf(i: number, pos: number, n: number) {
+  let k = (((i - pos) % n) + n) % n;
+  if (k >= n / 2) k -= n;
+  return k;
+}
+
+function useWheelPos(n: number) {
+  const [pos, setPos] = useState(0);
+  const turn = useCallback((d: number) => setPos((p) => (((p + d) % n) + n) % n), [n]);
+  return { pos, setPos, turn };
+}
+
+function WaterWheel({
   traded,
   prospects,
-  leftStart,
-  rightStart,
+  totalAmount,
+  onHover,
 }: {
   traded: MapCompany[];
   prospects: MapCompany[];
-  leftStart: number;
-  rightStart: number;
+  totalAmount: number;
+  onHover: (h: Hover) => void;
 }) {
-  const W = 1000;
-  const cx = W / 2;
-  const cy = LIST_H / 2;
-  const slots = (list: MapCompany[], start: number) => list.slice(start, start + VISIBLE);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [W, setW] = useState(1300);
+  const left = useWheelPos(traded.length);
+  const right = useWheelPos(prospects.length);
+  const [paused, setPaused] = useState(false);
 
-  const path = (side: Side, j: number) => {
-    const y = j * STEP + CARD_H / 2;
-    return side === "traded"
-      ? `M0,${y} C${W * 0.28},${y} ${W * 0.22},${cy} ${cx},${cy}`
-      : `M${W},${y} C${W * 0.72},${y} ${W * 0.78},${cy} ${cx},${cy}`;
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([e]) => setW(e.contentRect.width));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const hubX = W / 2;
+  const hubY = WHEEL_H / 2;
+  const R = Math.max(300, Math.min(hubX - WHEEL_CARD_W / 2 - 8, 520));
+  const stepDeg = (2 * Math.asin(WHEEL_SPACING / (2 * R)) * 180) / Math.PI;
+
+  // 휠 · 터치: 바퀴의 왼쪽 반 → 거래 고객, 오른쪽 반 → 공략대상
+  const leftTurn = left.turn;
+  const rightTurn = right.turn;
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    let acc = 0;
+    let lock = 0;
+    let touch: { x: number; y: number } | null = null;
+    const sideOf = (clientX: number) => (clientX - el.getBoundingClientRect().left < el.clientWidth / 2 ? leftTurn : rightTurn);
+
+    const onWheel = (e: WheelEvent) => {
+      const dir = Math.sign(e.deltaY);
+      if (!dir) return;
+      e.preventDefault();
+      acc += e.deltaY;
+      const now = performance.now();
+      if (Math.abs(acc) >= 40 && now - lock > 120) {
+        sideOf(e.clientX)(dir);
+        acc = 0;
+        lock = now;
+      }
+    };
+    const onTouchStart = (e: TouchEvent) => {
+      touch = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (!touch) return;
+      const dy = touch.y - e.touches[0].clientY;
+      if (Math.abs(dy) < 8) return;
+      e.preventDefault();
+      if (Math.abs(dy) >= 36) {
+        sideOf(touch.x)(Math.sign(dy));
+        touch = { x: touch.x, y: e.touches[0].clientY };
+      }
+    };
+    const onTouchEnd = () => {
+      touch = null;
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    el.addEventListener("touchend", onTouchEnd);
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", onTouchEnd);
+    };
+  }, [leftTurn, rightTurn]);
+
+  // 저절로 천천히 돈다(시계 방향: 왼쪽은 위로, 오른쪽은 아래로). 마우스 · 초점이 있으면 · 동작 줄이기면 멈춤
+  useEffect(() => {
+    if (paused) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const t = window.setInterval(() => {
+      if (document.hidden) return;
+      leftTurn(1);
+      rightTurn(-1);
+    }, AUTO_MS);
+    return () => window.clearInterval(t);
+  }, [paused, leftTurn, rightTurn]);
+
+  /** side의 k칸째 각도(도). 왼쪽은 축에서 왼쪽(180°)을 기준으로, 아래로 갈수록 양수 */
+  const items = (side: Side, list: MapCompany[], pos: number) => {
+    const n = list.length;
+    const max = side === "traded" ? Math.max(...list.map((c) => c.amount), 1) : Math.max(...list.map((c) => c.freeCashFlow ?? 0), 1);
+    return list
+      .map((c, i) => ({ c, i, k: offsetOf(i, pos, n), ratio: (side === "traded" ? c.amount : (c.freeCashFlow ?? 0)) / max }))
+      .filter((x) => Math.abs(x.k) <= SHOWN + 1)
+      .sort((a, b) => a.k - b.k);
   };
 
-  const lines = [
-    ...slots(traded, leftStart).map((c, j) => ({ key: `l${j}`, d: path("traded", j), color: SEGMENTS[c.segment].color })),
-    ...slots(prospects, rightStart).map((c, j) => ({
-      key: `r${j}`,
-      d: path("prospect", j),
-      color: SEGMENTS[c.segment].color,
-    })),
-  ];
+  const transformOf = (side: Side, k: number) => {
+    const deg = k * stepDeg;
+    const tilt = deg * 0.3; // 카드가 바퀴를 따라 살짝 기운다(물레방아 날개) — 글자가 읽히도록 작게
+    const s = 1 - Math.min(Math.abs(k), SHOWN + 1) * 0.045;
+    return side === "traded"
+      ? `translate(${hubX}px, ${hubY}px) rotate(${-deg}deg) translateX(${-R}px) rotate(${deg - tilt}deg) translate(-50%, -50%) scale(${s})`
+      : `translate(${hubX}px, ${hubY}px) rotate(${deg}deg) translateX(${R}px) rotate(${-deg + tilt}deg) translate(-50%, -50%) scale(${s})`;
+  };
 
-  return (
-    <svg
-      className="absolute inset-0 h-full w-full"
-      viewBox={`0 0 ${W} ${LIST_H}`}
-      preserveAspectRatio="none"
-      aria-hidden
-    >
-      {lines.map((l, i) => (
-        <g key={l.key} style={{ color: l.color }} className="transition-[color] duration-500">
-          <path d={l.d} fill="none" stroke="currentColor" strokeOpacity={0.12} strokeWidth={7} vectorEffect="non-scaling-stroke" />
-          <path d={l.d} fill="none" stroke="currentColor" strokeOpacity={0.45} strokeWidth={1.3} vectorEffect="non-scaling-stroke" />
-          <path
-            d={l.d}
-            fill="none"
+  const renderSide = (side: Side, list: MapCompany[], wheel: ReturnType<typeof useWheelPos>) =>
+    items(side, list, wheel.pos).map(({ c, i, k, ratio }) => {
+      const hidden = Math.abs(k) > SHOWN;
+      return (
+        <div
+          key={c.corpCode}
+          className="absolute left-0 top-0 transition-[transform,opacity] duration-700 ease-[cubic-bezier(0.2,0.8,0.2,1)]"
+          style={{
+            width: WHEEL_CARD_W,
+            transform: transformOf(side, k),
+            opacity: hidden ? 0 : 1 - Math.abs(k) * 0.16,
+            zIndex: 20 - Math.abs(k),
+            pointerEvents: hidden ? "none" : undefined,
+          }}
+        >
+          <CompanyCard
+            company={c}
+            index={i}
+            side={side}
+            barRatio={ratio}
+            onHover={onHover}
+            onFocus={() => wheel.setPos(i)}
+            inWheel
+            hidden={hidden}
+          />
+        </div>
+      );
+    });
+
+  // 바퀴살: 축 → 테두리 안쪽. 카드와 같은 각도로 돌도록 CSS 회전으로 그린다
+  const spokes = (side: Side, list: MapCompany[], pos: number) =>
+    items(side, list, pos).map(({ c, k }) => {
+      const deg = side === "traded" ? 180 - k * stepDeg : k * stepDeg;
+      const hidden = Math.abs(k) > SHOWN;
+      const color = SEGMENTS[c.segment].color;
+      const inner = 112;
+      const outer = R - WHEEL_CARD_W / 2 - 6;
+      return (
+        <g
+          key={c.corpCode}
+          style={{
+            transform: `rotate(${deg}deg)`,
+            transformOrigin: `${hubX}px ${hubY}px`,
+            transition: "transform 700ms cubic-bezier(0.2,0.8,0.2,1), opacity 700ms",
+            opacity: hidden ? 0 : 1 - Math.abs(k) * 0.14,
+            color,
+          }}
+        >
+          <line x1={hubX + inner} y1={hubY} x2={hubX + outer} y2={hubY} stroke="currentColor" strokeOpacity={0.12} strokeWidth={7} />
+          <line x1={hubX + inner} y1={hubY} x2={hubX + outer} y2={hubY} stroke="currentColor" strokeOpacity={0.5} strokeWidth={1.3} />
+          <line
+            x1={hubX + inner}
+            y1={hubY}
+            x2={hubX + outer}
+            y2={hubY}
             stroke="currentColor"
             strokeWidth={2.2}
             strokeLinecap="round"
             strokeDasharray="8 112"
-            vectorEffect="non-scaling-stroke"
             className="animate-flow"
-            style={{ animationDelay: `${-(i % 7) * 0.33}s` }}
+            style={{ animationDirection: side === "traded" ? "normal" : "reverse" }}
           />
+          <circle cx={hubX + outer} cy={hubY} r={3} fill="currentColor" />
         </g>
-      ))}
-    </svg>
+      );
+    });
+
+  const label = (list: MapCompany[], pos: number) => `${pos + 1} / ${list.length}`;
+
+  return (
+    <div
+      className="hidden lg:block"
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      onFocusCapture={() => setPaused(true)}
+      onBlurCapture={() => setPaused(false)}
+    >
+      <div className="mb-2 grid grid-cols-2 items-end">
+        <div>
+          <h2 className="text-lg font-semibold text-ink">거래 고객</h2>
+          <p className="text-xs text-muted">
+            거래금액(가상) 큰 순 · 가운데 <span className="num text-ink">{label(traded, left.pos)}</span>
+          </p>
+        </div>
+        <div className="text-right">
+          <h2 className="text-lg font-semibold text-ink">공략대상 기업</h2>
+          <p className="text-xs text-muted">
+            거래 없는 기업 · 잉여현금흐름 큰 순 · 가운데 <span className="num text-ink">{label(prospects, right.pos)}</span>
+          </p>
+        </div>
+      </div>
+
+      <div ref={stageRef} className="relative overflow-hidden overscroll-contain" style={{ height: WHEEL_H }}>
+        <svg className="absolute inset-0 h-full w-full" aria-hidden>
+          {/* 바퀴 테 */}
+          <circle cx={hubX} cy={hubY} r={R - WHEEL_CARD_W / 2 - 6} fill="none" stroke="var(--line)" strokeDasharray="3 6" />
+          <circle cx={hubX} cy={hubY} r={R + WHEEL_CARD_W / 2 + 10} fill="none" stroke="var(--line)" strokeOpacity={0.6} />
+          {spokes("traded", traded, left.pos)}
+          {spokes("prospect", prospects, right.pos)}
+        </svg>
+
+        <div className="absolute grid place-items-center" style={{ left: hubX - 120, top: hubY - 120, width: 240, height: 240 }}>
+          <CenterNode tradedCount={traded.length} totalAmount={totalAmount} />
+        </div>
+
+        {renderSide("traded", traded, left)}
+        {renderSide("prospect", prospects, right)}
+      </div>
+
+      <p className="mt-2 text-center text-[11px] text-muted">
+        바퀴의 왼쪽 · 오른쪽 위에서 휠을 굴리면(휴대폰은 밀면) 그쪽 바퀴가 돕니다 · 마우스를 올리면 멈춤 · 카드를 누르면 경영진단
+      </p>
+    </div>
   );
 }
 
@@ -441,12 +635,14 @@ export function CustomerMap({
 
   return (
     <>
-      {/* 좁은 화면에서는 가운데 노드를 위에 */}
+      <WaterWheel traded={traded} prospects={prospects} totalAmount={totalAmount} onHover={setHover} />
+
+      {/* 좁은 화면: 가운데 노드를 위에, 그 아래 세로 목록 */}
       <div className="mb-8 flex justify-center lg:hidden">
         <CenterNode tradedCount={traded.length} totalAmount={totalAmount} />
       </div>
 
-      <div className="grid grid-cols-1 gap-10 lg:grid-cols-[minmax(300px,370px)_1fr_minmax(300px,370px)] lg:gap-0">
+      <div className="grid grid-cols-1 gap-10 lg:hidden">
         <Panel
           side="traded"
           title="거래 고객"
@@ -455,13 +651,6 @@ export function CustomerMap({
           pager={left}
           onHover={setHover}
         />
-
-        <div className="relative hidden lg:block" style={{ marginTop: HEADER_H, height: LIST_H }}>
-          <Connections traded={traded} prospects={prospects} leftStart={left.start} rightStart={right.start} />
-          <div className="absolute inset-0 grid place-items-center">
-            <CenterNode tradedCount={traded.length} totalAmount={totalAmount} />
-          </div>
-        </div>
 
         <Panel
           side="prospect"
