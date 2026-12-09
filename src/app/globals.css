@@ -38,6 +38,8 @@
   --animate-spin-slow: spin 24s linear infinite;
   --animate-flow: flow 2.4s linear infinite;
   --animate-pulse-glow: pulse-glow 3s ease-in-out infinite;
+  --animate-draw: draw 0.8s cubic-bezier(0.2, 0.8, 0.2, 1) both; /* 꺾은선이 왼쪽부터 그려짐 (pathLength=1, dasharray=1) */
+  --animate-fade: fade 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
 
   @keyframes rise {
     from {
@@ -60,6 +62,22 @@
   @keyframes flow {
     to {
       stroke-dashoffset: -120;
+    }
+  }
+  @keyframes draw {
+    from {
+      stroke-dashoffset: 1;
+    }
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+  @keyframes fade {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
     }
   }
   @keyframes pulse-glow {

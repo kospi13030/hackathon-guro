@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { BarChart } from "@/components/bar-chart";
+import { HoverCard, HoverRow, HoverSwap } from "@/components/hover";
+import { MiniLineChart, type Trend } from "@/components/mini-line-chart";
 import {
   AREAS,
   SEGMENTS,
@@ -13,7 +15,7 @@ import {
   type Company,
   type Verdict,
 } from "@/lib/clients";
-import { formatAmount, formatEok, formatMillion, formatPct } from "@/lib/format";
+import { formatAmount, formatEok, formatPct, formatUnit, type Unit } from "@/lib/format";
 
 export function generateStaticParams() {
   return allCorpCodes().map((corpCode) => ({ corpCode }));
@@ -31,27 +33,75 @@ type Level = Verdict | null;
 const lt = (v: number | null, danger: number, warn?: number): Level =>
   v == null ? null : v < danger ? "위험" : warn != null && v < warn ? "주의" : null;
 
+type FinKey = keyof Company["financials"][number];
+type CashKey = keyof Company["cashFlows"][number];
+
+/** 재무_연간 5년(억원 계정은 백만원 → 억원) */
+function finTrend(c: Company, key: FinKey, title: string, unit: Unit, note?: string): Trend {
+  return {
+    title,
+    years: c.financials.map((f) => f.year),
+    values: c.financials.map((f) => {
+      const v = f[key];
+      return typeof v === "number" ? (unit === "eok" ? v / 100 : v) : null;
+    }),
+    unit,
+    note,
+  };
+}
+
+/** 현금흐름 5년(백만원 → 억원) */
+function cashTrend(c: Company, key: CashKey, title: string, note?: string): Trend {
+  return {
+    title,
+    years: c.cashFlows.map((f) => f.year),
+    values: c.cashFlows.map((f) => {
+      const v = f[key];
+      return typeof v === "number" ? v / 100 : null;
+    }),
+    unit: "eok",
+    note,
+  };
+}
+
 function indicators(c: Company) {
   const l = c.latest;
   return [
-    { label: "매출 성장률", value: formatPct(l.revenueGrowth), level: lt(l.revenueGrowth, -0.1, 0.05), hint: "−10% 미만 위험 · 5% 미만 주의" },
-    { label: "연평균 성장률(4년)", value: formatPct(l.revenueCagr4y), level: null, hint: "(최근 ÷ 4년 전)^(1/4) − 1" },
-    { label: "영업이익률", value: formatPct(l.operatingMargin), level: lt(l.operatingMargin, 0, 0.05), hint: "0 미만 위험 · 5% 미만 주의" },
-    { label: "순이익률", value: formatPct(l.netMargin), level: lt(l.netMargin, 0), hint: "당기순이익 ÷ 매출액" },
+    { label: "매출액", value: formatEok(l.revenue), level: null as Level, hint: "최근 사업연도", trend: finTrend(c, "revenue", "매출액 5년", "eok") },
+    { label: "매출 성장률", value: formatPct(l.revenueGrowth), level: lt(l.revenueGrowth, -0.1, 0.05), hint: "−10% 미만 위험 · 5% 미만 주의", trend: finTrend(c, "revenueGrowth", "매출 성장률 5년", "pct", "첫 해는 전년 자료가 없어 빈칸") },
+    { label: "연평균 성장률(4년)", value: formatPct(l.revenueCagr4y), level: null as Level, hint: "(최근 ÷ 4년 전)^(1/4) − 1", trend: finTrend(c, "revenue", "매출액 5년", "eok", "연평균 성장률은 이 5년 매출액의 처음과 끝으로 계산") },
+    { label: "영업이익률", value: formatPct(l.operatingMargin), level: lt(l.operatingMargin, 0, 0.05), hint: "0 미만 위험 · 5% 미만 주의", trend: finTrend(c, "operatingMargin", "영업이익률 5년", "pct") },
+    { label: "순이익률", value: formatPct(l.netMargin), level: lt(l.netMargin, 0), hint: "당기순이익 ÷ 매출액", trend: finTrend(c, "netMargin", "순이익률 5년", "pct") },
     {
       label: "부채비율",
       value: formatPct(l.debtRatio, 0),
       level: (l.debtRatio != null && l.debtRatio > 2 ? "위험" : null) as Level,
       hint: "200% 초과 위험",
+      trend: finTrend(c, "debtRatio", "부채비율 5년", "pct0"),
     },
-    { label: "유동비율", value: formatPct(l.currentRatio, 0), level: lt(l.currentRatio, 1), hint: "100% 미만 위험 신호" },
-    { label: "자기자본비율", value: formatPct(l.equityRatio), level: null, hint: "자본총계 ÷ 자산총계" },
-    { label: "ROE", value: formatPct(l.roe), level: lt(l.roe, 0), hint: "당기순이익 ÷ 자본총계" },
-    { label: "ROA", value: formatPct(l.roa), level: lt(l.roa, 0), hint: "당기순이익 ÷ 자산총계" },
-    { label: "영업현금흐름", value: formatEok(l.operatingCashFlow), level: lt(l.operatingCashFlow, 0), hint: "최근 사업연도" },
-    { label: "잉여현금흐름(FCF)", value: formatEok(l.freeCashFlow), level: lt(l.freeCashFlow, 0), hint: "영업현금흐름 − 유형자산 취득" },
+    { label: "유동비율", value: formatPct(l.currentRatio, 0), level: lt(l.currentRatio, 1), hint: "100% 미만 위험 신호", trend: finTrend(c, "currentRatio", "유동비율 5년", "pct0") },
+    { label: "자기자본비율", value: formatPct(l.equityRatio), level: null as Level, hint: "자본총계 ÷ 자산총계", trend: finTrend(c, "equityRatio", "자기자본비율 5년", "pct") },
+    { label: "ROE", value: formatPct(l.roe), level: lt(l.roe, 0), hint: "당기순이익 ÷ 자본총계", trend: finTrend(c, "roe", "ROE 5년", "pct") },
+    { label: "ROA", value: formatPct(l.roa), level: lt(l.roa, 0), hint: "당기순이익 ÷ 자산총계", trend: finTrend(c, "roa", "ROA 5년", "pct") },
+    { label: "영업현금흐름", value: formatEok(l.operatingCashFlow), level: lt(l.operatingCashFlow, 0), hint: "최근 사업연도", trend: cashTrend(c, "operating", "영업현금흐름 5년") },
+    { label: "잉여현금흐름(FCF)", value: formatEok(l.freeCashFlow), level: lt(l.freeCashFlow, 0), hint: "영업현금흐름 − 유형자산 취득", trend: cashTrend(c, "freeCashFlow", "잉여현금흐름(FCF) 5년") },
   ];
 }
+
+/** 5년 재무 표의 행 */
+const FIN_ROWS: { label: string; key: FinKey; unit: Unit }[] = [
+  { label: "매출액", key: "revenue", unit: "eok" },
+  { label: "영업이익", key: "operatingIncome", unit: "eok" },
+  { label: "당기순이익", key: "netIncome", unit: "eok" },
+  { label: "자산총계", key: "totalAssets", unit: "eok" },
+  { label: "부채총계", key: "totalLiabilities", unit: "eok" },
+  { label: "자본총계", key: "totalEquity", unit: "eok" },
+  { label: "매출 성장률", key: "revenueGrowth", unit: "pct" },
+  { label: "영업이익률", key: "operatingMargin", unit: "pct" },
+  { label: "부채비율", key: "debtRatio", unit: "pct0" },
+  { label: "유동비율", key: "currentRatio", unit: "pct0" },
+  { label: "ROE", key: "roe", unit: "pct" },
+];
 
 // ---------- 작은 조각 ----------
 
@@ -214,17 +264,18 @@ export default async function CompanyPage({ params }: PageProps<"/company/[corpC
       {/* 4. 핵심 지표 */}
       <Section
         title={`핵심 지표 (${c.latestYear ?? "최근"}년)`}
-        desc={`매출 ${formatEok(c.latest.revenue)} · 영업이익 ${formatEok(c.latest.operatingIncome)} · 당기순이익 ${formatEok(c.latest.netIncome)} · 자산 ${formatEok(c.latest.totalAssets)} · 자본 ${formatEok(c.latest.totalEquity)}`}
+        desc={`항목에 마우스를 올리면 5년 추이가 나옵니다 · 매출 ${formatEok(c.latest.revenue)} · 영업이익 ${formatEok(c.latest.operatingIncome)} · 당기순이익 ${formatEok(c.latest.netIncome)} · 자산 ${formatEok(c.latest.totalAssets)} · 자본 ${formatEok(c.latest.totalEquity)}`}
       >
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
           {indicators(c).map((m) => {
             const color = m.level ? VERDICT_COLOR[m.level] : undefined;
             return (
-              <div
+              <HoverCard
                 key={m.label}
-                className="rounded-2xl border bg-surface px-4 py-3"
+                popup={<MiniLineChart {...m.trend} />}
+                popupWidth={300}
+                className="cursor-default rounded-2xl border bg-surface px-4 py-3 transition-colors hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:outline-2 focus-visible:outline-accent"
                 style={{ borderColor: color ? `${color}88` : "var(--line)" }}
-                title={m.hint}
               >
                 <p className="flex items-center justify-between text-xs text-muted">
                   {m.label}
@@ -234,32 +285,70 @@ export default async function CompanyPage({ params }: PageProps<"/company/[corpC
                   {m.value}
                 </p>
                 <p className="mt-0.5 text-[11px] text-muted">{m.hint}</p>
-              </div>
+              </HoverCard>
             );
           })}
         </div>
       </Section>
 
       {/* 5. 5년 재무 추이 */}
-      <Section title="5년 재무 추이" desc={`사업보고서 주요계정 · ${c.basis ?? ""} 기준`}>
+      <Section
+        title="5년 재무 추이"
+        desc={`사업보고서 주요계정 · ${c.basis ?? ""} 기준 · 그래프에 마우스를 올리면 꺾은선, 표의 항목에 올리면 그 항목의 5년 추이`}
+      >
         <div className="grid gap-4 lg:grid-cols-2">
-          <BarChart
-            title="매출액"
-            years={years}
-            bars={[{ label: "매출액", color: "#a3e635", values: c.financials.map((f) => eok(f.revenue)) }]}
-            format={formatEok}
-            showValues
-            emphasizeLatest
-            note="자료: 사업보고서 매출액 · 최근 해만 진하게"
+          <HoverSwap
+            className="rounded-2xl focus-visible:outline-2 focus-visible:outline-accent"
+            normal={
+              <BarChart
+                title="매출액"
+                years={years}
+                bars={[{ label: "매출액", color: "#a3e635", values: c.financials.map((f) => eok(f.revenue)) }]}
+                format={formatEok}
+                showValues
+                emphasizeLatest
+                note="자료: 사업보고서 매출액 · 마우스를 올리면 꺾은선"
+              />
+            }
+            hover={
+              <BarChart
+                title="매출액"
+                years={years}
+                bars={[{ label: "매출액", color: "#a3e635", values: c.financials.map((f) => eok(f.revenue)) }]}
+                format={formatEok}
+                showValues
+                mode="line"
+                note="자료: 사업보고서 매출액 · 꺾은선 추이"
+              />
+            }
           />
-          <BarChart
-            title="영업이익 · 당기순이익"
-            years={years}
-            bars={[
-              { label: "영업이익", color: "#a3e635", values: c.financials.map((f) => eok(f.operatingIncome)) },
-              { label: "당기순이익", color: "#9aa39e", values: c.financials.map((f) => eok(f.netIncome)) },
-            ]}
-            format={formatEok}
+          <HoverSwap
+            className="rounded-2xl focus-visible:outline-2 focus-visible:outline-accent"
+            normal={
+              <BarChart
+                title="영업이익 · 당기순이익"
+                years={years}
+                bars={[
+                  { label: "영업이익", color: "#a3e635", values: c.financials.map((f) => eok(f.operatingIncome)) },
+                  { label: "당기순이익", color: "#9aa39e", values: c.financials.map((f) => eok(f.netIncome)) },
+                ]}
+                format={formatEok}
+                note="자료: 사업보고서 · 마우스를 올리면 꺾은선"
+              />
+            }
+            hover={
+              <BarChart
+                title="영업이익 · 당기순이익"
+                years={years}
+                bars={[
+                  { label: "영업이익", color: "#a3e635", values: c.financials.map((f) => eok(f.operatingIncome)) },
+                  { label: "당기순이익", color: "#9aa39e", values: c.financials.map((f) => eok(f.netIncome)) },
+                ]}
+                format={formatEok}
+                mode="line"
+                note="자료: 사업보고서 · 꺾은선 추이"
+              />
+            }
           />
         </div>
         <div className="overflow-x-auto rounded-2xl border border-line bg-surface">
@@ -275,30 +364,23 @@ export default async function CompanyPage({ params }: PageProps<"/company/[corpC
               </tr>
             </thead>
             <tbody>
-              {(
-                [
-                  ["매출액", (f) => formatMillion(f.revenue)],
-                  ["영업이익", (f) => formatMillion(f.operatingIncome)],
-                  ["당기순이익", (f) => formatMillion(f.netIncome)],
-                  ["자산총계", (f) => formatMillion(f.totalAssets)],
-                  ["부채총계", (f) => formatMillion(f.totalLiabilities)],
-                  ["자본총계", (f) => formatMillion(f.totalEquity)],
-                  ["매출 성장률", (f) => formatPct(f.revenueGrowth)],
-                  ["영업이익률", (f) => formatPct(f.operatingMargin)],
-                  ["부채비율", (f) => formatPct(f.debtRatio, 0)],
-                  ["유동비율", (f) => formatPct(f.currentRatio, 0)],
-                  ["ROE", (f) => formatPct(f.roe)],
-                ] as [string, (f: Company["financials"][number]) => string][]
-              ).map(([label, get]) => (
-                <tr key={label} className="border-b border-line last:border-0">
-                  <td className="px-3 py-2 text-muted">{label}</td>
-                  {c.financials.map((f) => (
-                    <td key={f.year} className={`${cell} text-ink`}>
-                      {get(f)}
-                    </td>
-                  ))}
-                </tr>
-              ))}
+              {FIN_ROWS.map((row) => {
+                const trend = finTrend(c, row.key, `${row.label} 5년`, row.unit);
+                return (
+                  <HoverRow
+                    key={row.label}
+                    popup={<MiniLineChart {...trend} />}
+                    className="cursor-default border-b border-line transition-colors last:border-0 hover:bg-surface-2 focus-visible:bg-surface-2 focus-visible:outline-none"
+                  >
+                    <td className="sticky left-0 bg-inherit px-3 py-2 text-muted">{row.label}</td>
+                    {trend.values.map((v, i) => (
+                      <td key={trend.years[i]} className={`${cell} ${v != null && v < 0 ? "text-bad" : "text-ink"}`}>
+                        {formatUnit(v, row.unit)}
+                      </td>
+                    ))}
+                  </HoverRow>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -339,7 +421,7 @@ export default async function CompanyPage({ params }: PageProps<"/company/[corpC
                   <td className="px-3 py-2 text-muted">{f.year}</td>
                   {[f.operating, f.investing, f.financing, f.capex, f.freeCashFlow, f.endingCash].map((v, i) => (
                     <td key={i} className={`${cell} ${v != null && v < 0 ? "text-bad" : "text-ink"}`}>
-                      {formatMillion(v)}
+                      {formatEok(v == null ? null : v / 100)}
                     </td>
                   ))}
                   <td className="px-3 py-2">

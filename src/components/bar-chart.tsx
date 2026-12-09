@@ -1,4 +1,4 @@
-// 연도별 묶음 막대 + (선택) 선 그래프. 서버 컴포넌트, 추가 패키지 없음.
+// 연도별 묶음 막대(또는 꺾은선) + (선택) 강조 선. 상태 없는 컴포넌트라 서버 · 클라이언트 어디서나 쓴다. 추가 패키지 없음.
 
 interface Series {
   label: string;
@@ -20,6 +20,8 @@ interface Props {
   emphasizeLatest?: boolean;
   /** 그래프 아래 '자료 · 계산식' 한 줄 */
   note?: string;
+  /** bar: 묶음 막대(기본) · line: 같은 값을 꺾은선으로 */
+  mode?: "bar" | "line";
 }
 
 const DEFAULT_W = 640;
@@ -33,7 +35,7 @@ function niceStep(range: number, ticks: number) {
   return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * mag;
 }
 
-export function BarChart({ title, years, bars, line, format, showValues, width: W = DEFAULT_W, emphasizeLatest, note }: Props) {
+export function BarChart({ title, years, bars, line, format, showValues, width: W = DEFAULT_W, emphasizeLatest, note, mode = "bar" }: Props) {
   const all = [...bars, ...(line ? [line] : [])].flatMap((s) => s.values).filter((v): v is number => v != null);
   const rawMin = Math.min(0, ...all);
   const rawMax = Math.max(0, ...all);
@@ -67,7 +69,7 @@ export function BarChart({ title, years, bars, line, format, showValues, width: 
           {[...bars, ...(line ? [line] : [])].map((s) => (
             <span key={s.label} className="flex items-center gap-1.5">
               <span
-                className={s === line ? "h-0.5 w-3.5" : "size-2.5 rounded-sm"}
+                className={s === line || mode === "line" ? "h-0.5 w-3.5" : "size-2.5 rounded-sm"}
                 style={{ background: s.color }}
               />
               {s.label}
@@ -97,7 +99,7 @@ export function BarChart({ title, years, bars, line, format, showValues, width: 
           const totalW = bars.length * barW + (bars.length - 1) * barGap;
           return (
             <g key={yr}>
-              {bars.map((s, k) => {
+              {mode === "bar" && bars.map((s, k) => {
                 const v = s.values[i];
                 if (v == null) return null;
                 const x = groupX(i) - totalW / 2 + k * (barW + barGap);
@@ -128,6 +130,48 @@ export function BarChart({ title, years, bars, line, format, showValues, width: 
             </g>
           );
         })}
+
+        {mode === "line" &&
+          bars.map((s, k) => {
+            const pts = s.values.map((v, i) => (v == null ? null : ([groupX(i), y(v)] as const)));
+            const valid = pts.filter((pt): pt is readonly [number, number] => pt != null);
+            if (!valid.length) return null;
+            const d = valid.map(([x, yy]) => `${x},${yy}`).join(" ");
+            const area =
+              k === 0 && valid.length > 1
+                ? `M${valid[0][0]},${y(0)} L${d.replaceAll(" ", " L")} L${valid.at(-1)![0]},${y(0)} Z`
+                : null;
+            return (
+              <g key={s.label}>
+                {area && <path d={area} fill={s.color} fillOpacity={0.08} className="animate-fade" />}
+                <polyline
+                  points={d}
+                  fill="none"
+                  stroke={s.color}
+                  strokeWidth={k === 0 ? 2.5 : 1.8}
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                  pathLength={1}
+                  strokeDasharray={1}
+                  className={`animate-draw ${k === 0 ? "glow" : ""}`}
+                />
+                {s.values.map((v, i) =>
+                  v == null ? null : (
+                    <g key={i} className="animate-fade">
+                      <circle cx={groupX(i)} cy={y(v)} r={3.5} fill="var(--bg)" stroke={s.color} strokeWidth={2}>
+                        <title>{`${years[i]} ${s.label} ${format(v)}`}</title>
+                      </circle>
+                      {showValues && bars.length === 1 && (
+                        <text x={groupX(i)} y={y(v) - 10} textAnchor="middle" fontSize={10.5} fill="var(--ink)">
+                          {format(v)}
+                        </text>
+                      )}
+                    </g>
+                  ),
+                )}
+              </g>
+            );
+          })}
 
         {line && (
           <g>

@@ -19,3 +19,16 @@ export function formatPct(v: number | null | undefined, digits = 1): string {
 
 /** 거래금액(억원, 정수) */
 export const formatAmount = (v: number) => `${nf(0).format(v)}억원`;
+
+export type Unit = "eok" | "pct" | "pct0";
+
+/** 단위별 표기. short: 그래프 점 위처럼 좁은 자리(조 · 억, % 소수 1자리) */
+export function formatUnit(v: number | null | undefined, unit: Unit, short = false): string {
+  if (v == null) return "—";
+  if (unit === "pct") return formatPct(v);
+  if (unit === "pct0") return formatPct(v, 0);
+  if (!short) return formatEok(v);
+  const abs = Math.abs(v);
+  if (abs >= 10000) return `${nf(abs >= 100000 ? 0 : 1).format(v / 10000)}조`;
+  return `${nf(0).format(v)}억`;
+}
